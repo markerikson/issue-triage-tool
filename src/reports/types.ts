@@ -11,6 +11,8 @@ export interface ReportData {
     totalPRs: number
     categorizedIssues: number
     uncategorizedIssues: number
+    repo?: string
+    displayName?: string
   }
 }
 

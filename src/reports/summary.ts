@@ -7,8 +7,11 @@ export function generateSummary(data: ReportData): string {
 
   const sections: string[] = []
 
-  // Header
-  sections.push('# Redux Toolkit Issues Triage Report')
+  // Header - use displayName if available
+  const title = metadata.displayName
+    ? `${metadata.displayName} Issues Triage Report`
+    : 'Issues Triage Report'
+  sections.push(`# ${title}`)
   sections.push('')
   sections.push(`Generated: ${new Date(metadata.generatedAt).toLocaleString()}`)
   sections.push('')

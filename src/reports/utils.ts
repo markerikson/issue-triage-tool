@@ -1,14 +1,23 @@
 import type { CategorizedIssue } from '../categorize/types.js'
 import { generateFilename } from '../cache/markdown-cache.js'
+import { repoToPath } from '../config/repos.js'
 
-const MARKDOWN_CACHE_DIR = 'issues-md'
+// Current repo context for generating local file links
+let currentRepoPath: string = 'reduxjs-redux-toolkit'
+
+/**
+ * Set the current repo context for report generation
+ */
+export function setReportRepoContext(repo: string): void {
+  currentRepoPath = repoToPath(repo)
+}
 
 /**
  * Format issue as markdown link with local file reference
  */
 export function formatIssueLink(issue: CategorizedIssue): string {
   const type = issue.type === 'pr' ? 'PR' : 'Issue'
-  const localFile = `${MARKDOWN_CACHE_DIR}/${generateFilename(issue)}`
+  const localFile = `issues-md/${currentRepoPath}/${generateFilename(issue)}`
   return `[${type} #${issue.number}](${issue.url}) ([local](${localFile})): ${issue.title}`
 }
 

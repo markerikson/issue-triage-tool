@@ -5,7 +5,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { promises as fs } from 'node:fs'
-import { join, dirname } from 'node:path'
+import { join } from 'node:path'
 import type {
   GhIssueResponse,
   GhPullRequestResponse,
@@ -16,14 +16,28 @@ import type {
 import { GhCliError, GhApiError, GhParseError } from '../utils/errors.js'
 import { transformIssue, transformDetailedIssue } from './transformers.js'
 import { writeAllIssuesAsMarkdown } from '../cache/markdown-cache.js'
+import { repoToPath } from '../config/repos.js'
 
 const execFileAsync = promisify(execFile)
 
 // Configuration
 const MAX_BUFFER = 10 * 1024 * 1024 // 10MB
 const TIMEOUT = 30000 // 30 seconds
-const REPO = 'reduxjs/redux-toolkit'
-const CACHE_FILE = 'cache/issues-data.json'
+const CACHE_DIR = 'cache'
+
+/**
+ * Get cache file path for a repo
+ */
+function getCacheFilePath(repo: string): string {
+  return join(CACHE_DIR, 'json', `${repoToPath(repo)}.json`)
+}
+
+/**
+ * Get markdown cache directory for a repo
+ */
+function getMarkdownCacheDir(repo: string): string {
+  return join(CACHE_DIR, 'issues-md', repoToPath(repo))
+}
 
 /**
  * Execute a gh CLI command and return stdout/stderr
@@ -96,11 +110,17 @@ export async function checkGhCli(): Promise<void> {
  * GitHub client for fetching issues and PRs
  */
 export class GitHubClient {
+  private repo: string
+
+  constructor(repo: string = 'reduxjs/redux-toolkit') {
+    this.repo = repo
+  }
+
   /**
    * Fetch all open issues from the repository
    */
   async fetchOpenIssues(): Promise<Issue[]> {
-    console.log('Fetching open issues...')
+    console.log(`  Fetching open issues from ${this.repo}...`)
 
     const fields = [
       'number',
@@ -122,7 +142,7 @@ export class GitHubClient {
         'issue',
         'list',
         '--repo',
-        REPO,
+        this.repo,
         '--state',
         'open',
         '--limit',
@@ -152,7 +172,7 @@ export class GitHubClient {
    * Fetch all open PRs from the repository
    */
   async fetchOpenPRs(): Promise<Issue[]> {
-    console.log('Fetching open PRs...')
+    console.log(`  Fetching open PRs from ${this.repo}...`)
 
     const fields = [
       'number',
@@ -177,7 +197,7 @@ export class GitHubClient {
         'pr',
         'list',
         '--repo',
-        REPO,
+        this.repo,
         '--state',
         'open',
         '--limit',
@@ -207,7 +227,7 @@ export class GitHubClient {
    * Fetch detailed information for a specific issue including comments
    */
   async fetchIssueDetail(number: number): Promise<DetailedIssue> {
-    console.log(`Fetching details for issue #${number}...`)
+    console.log(`  Fetching details for issue #${number}...`)
 
     const fields = [
       'number',
@@ -230,7 +250,7 @@ export class GitHubClient {
         'view',
         number.toString(),
         '--repo',
-        REPO,
+        this.repo,
         '--json',
         fields.join(','),
       ])
@@ -257,28 +277,31 @@ export class GitHubClient {
    */
   async saveToCache(issues: Issue[], prs: Issue[]): Promise<void> {
     try {
-      console.log('💾 Saving data to cache...')
+      console.log(`  💾 Saving ${this.repo} data to cache...`)
 
-      // Create cache directory if it doesn't exist
-      const cacheDir = dirname(CACHE_FILE)
-      await fs.mkdir(cacheDir, { recursive: true })
+      const cacheFile = getCacheFilePath(this.repo)
+      const markdownDir = getMarkdownCacheDir(this.repo)
+
+      // Create cache directories if they don't exist
+      await fs.mkdir(join(CACHE_DIR, 'json'), { recursive: true })
+      await fs.mkdir(markdownDir, { recursive: true })
 
       // Write cache file with pretty-printed JSON
-      const cacheData = { issues, prs }
-      await fs.writeFile(CACHE_FILE, JSON.stringify(cacheData, null, 2), 'utf8')
+      const cacheData = { repo: this.repo, issues, prs }
+      await fs.writeFile(cacheFile, JSON.stringify(cacheData, null, 2), 'utf8')
 
       console.log(
-        `✓ Saved ${issues.length} issues and ${prs.length} PRs to cache`,
+        `  ✓ Saved ${issues.length} issues and ${prs.length} PRs to ${cacheFile}`,
       )
 
       // Also write individual markdown files
       const allItems = [...issues, ...prs]
-      const { written, dir } = await writeAllIssuesAsMarkdown(allItems)
-      console.log(`✓ Wrote ${written} markdown files to ${dir}/`)
+      const { written } = await writeAllIssuesAsMarkdown(allItems, markdownDir)
+      console.log(`  ✓ Wrote ${written} markdown files to ${markdownDir}/`)
     } catch (error) {
       // Log warning but don't fail - caching is optional
       console.warn(
-        '⚠️ Failed to save cache:',
+        '  ⚠️ Failed to save cache:',
         error instanceof Error ? error.message : error,
       )
     }
@@ -288,8 +311,10 @@ export class GitHubClient {
    * Load issues and PRs from cache file
    */
   async loadFromCache(): Promise<{ issues: Issue[]; prs: Issue[] } | null> {
+    const cacheFile = getCacheFilePath(this.repo)
+
     try {
-      const data = await fs.readFile(CACHE_FILE, 'utf8')
+      const data = await fs.readFile(cacheFile, 'utf8')
       const parsed = JSON.parse(data)
 
       // Validate cache structure
@@ -299,7 +324,9 @@ export class GitHubClient {
         !Array.isArray(parsed.issues) ||
         !Array.isArray(parsed.prs)
       ) {
-        console.warn('⚠️ Cache file has invalid structure, fetching fresh data')
+        console.warn(
+          `  ⚠️ Cache file has invalid structure, fetching fresh data`,
+        )
         return null
       }
 
@@ -318,12 +345,12 @@ export class GitHubClient {
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        console.log('⚠️ Cache file not found, fetching fresh data')
+        console.log(`  ⚠️ Cache file not found, fetching fresh data`)
       } else if (error instanceof SyntaxError) {
-        console.warn('⚠️ Cache file corrupted, fetching fresh data')
+        console.warn(`  ⚠️ Cache file corrupted, fetching fresh data`)
       } else {
         console.warn(
-          '⚠️ Failed to load cache:',
+          '  ⚠️ Failed to load cache:',
           error instanceof Error ? error.message : error,
         )
       }
@@ -337,18 +364,17 @@ export class GitHubClient {
   async fetchAll(options?: { useCache?: boolean }): Promise<Issue[]> {
     // Try to load from cache if requested
     if (options?.useCache) {
-      console.log('📦 Attempting to use cached data...')
+      console.log(`  📦 Attempting to use cached data for ${this.repo}...`)
       const cached = await this.loadFromCache()
 
       if (cached) {
-        console.log('📦 Using cached data')
+        console.log(`  📦 Using cached data`)
         return [...cached.issues, ...cached.prs]
       }
     }
 
     // Fetch fresh data
-    console.log('🔄 Fetching fresh data...')
-    console.log('Fetching all open issues and PRs...')
+    console.log(`  🔄 Fetching fresh data from ${this.repo}...`)
 
     const [issues, prs] = await Promise.all([
       this.fetchOpenIssues(),

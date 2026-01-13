@@ -2,299 +2,287 @@
  * GitHub Issues Triage Tool
  *
  * Main entry point for the issue triage automation tool.
+ * Supports multiple repositories.
  */
 
-import { writeFile } from 'fs/promises'
+import { writeFile, mkdir } from 'fs/promises'
 import path from 'path'
 import { GitHubClient, checkGhCli } from './github/gh-client.js'
 import { GhCliError, GhApiError, GhParseError } from './utils/errors.js'
 import { categorizeIssues, CATEGORIES } from './categorize/index.js'
 import { findAllDuplicates, createWorkClusters } from './similarity/index.js'
-import { generateReport, type ReportData } from './reports/index.js'
+import {
+  generateReport,
+  setReportRepoContext,
+  type ReportData,
+} from './reports/index.js'
+import {
+  REPOS,
+  getRepoConfig,
+  repoToPath,
+  type RepoConfig,
+} from './config/index.js'
+import type { Issue } from './github/types.js'
+import type { CategorizedIssue } from './categorize/types.js'
+
+interface CliOptions {
+  useCache: boolean
+  repo: string | null // null means all repos
+}
+
+function parseCliArgs(): CliOptions {
+  const args = process.argv.slice(2)
+  const options: CliOptions = {
+    useCache: false,
+    repo: null,
+  }
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === '--use-cache') {
+      options.useCache = true
+    } else if (arg === '--repo' && i + 1 < args.length) {
+      options.repo = args[i + 1]
+      i++ // skip next arg
+    } else if (arg.startsWith('--repo=')) {
+      options.repo = arg.slice('--repo='.length)
+    }
+  }
+
+  return options
+}
+
+function printUsage(): void {
+  console.log('Usage: bun run start [options]')
+  console.log('')
+  console.log('Options:')
+  console.log('  --use-cache           Use cached data if available')
+  console.log('  --repo <owner/name>   Process only this repository')
+  console.log('')
+  console.log('Available repositories:')
+  for (const repo of REPOS) {
+    console.log(`  ${repo.repo} (${repo.displayName})`)
+  }
+}
+
+/**
+ * Process a single repository
+ */
+async function processRepo(
+  repoConfig: RepoConfig,
+  options: { useCache: boolean },
+): Promise<{
+  repo: string
+  items: Issue[]
+  categorized: CategorizedIssue[]
+}> {
+  const { repo, displayName, useDetailedCategories } = repoConfig
+
+  console.log(`\n${'='.repeat(60)}`)
+  console.log(`📦 Processing ${displayName} (${repo})`)
+  console.log('='.repeat(60))
+
+  // Fetch data
+  const client = new GitHubClient(repo)
+  const allItems = await client.fetchAll({ useCache: options.useCache })
+
+  // Categorize (use detailed categories only for RTK)
+  console.log(`  Categorizing ${allItems.length} items...`)
+  const categorizedItems = categorizeIssues(allItems, { useDetailedCategories })
+
+  const issues = categorizedItems.filter((item) => item.type === 'issue')
+  const prs = categorizedItems.filter((item) => item.type === 'pr')
+
+  console.log(`  ✓ ${issues.length} issues, ${prs.length} PRs`)
+
+  return { repo, items: allItems, categorized: categorizedItems }
+}
+
+/**
+ * Generate reports for a single repository
+ */
+async function generateRepoReports(
+  repoConfig: RepoConfig,
+  categorizedItems: CategorizedIssue[],
+): Promise<void> {
+  const { repo, displayName, useDetailedCategories } = repoConfig
+  const repoPath = repoToPath(repo)
+
+  // Set repo context for local file links
+  setReportRepoContext(repo)
+
+  const issues = categorizedItems.filter((item) => item.type === 'issue')
+  const prs = categorizedItems.filter((item) => item.type === 'pr')
+
+  // Only run similarity detection for repos with detailed categories
+  let duplicateGroups: ReturnType<typeof findAllDuplicates> = []
+  let workClusters: ReturnType<typeof createWorkClusters> = []
+
+  if (useDetailedCategories) {
+    console.log(`  Running similarity detection...`)
+    duplicateGroups = findAllDuplicates(issues)
+    workClusters = createWorkClusters(issues)
+    console.log(
+      `  ✓ ${duplicateGroups.length} duplicate groups, ${workClusters.length} clusters`,
+    )
+  }
+
+  // Prepare report data
+  const reportData: ReportData = {
+    issues: categorizedItems,
+    duplicates: duplicateGroups,
+    clusters: workClusters,
+    metadata: {
+      generatedAt: new Date().toISOString(),
+      totalIssues: issues.length,
+      totalPRs: prs.length,
+      categorizedIssues: categorizedItems.filter(
+        (i) => i.categorization.primary !== 'uncategorized',
+      ).length,
+      uncategorizedIssues: categorizedItems.filter(
+        (i) => i.categorization.primary === 'uncategorized',
+      ).length,
+      repo,
+      displayName,
+    },
+  }
+
+  // Create reports directory
+  const reportsDir = path.join('cache', 'reports', repoPath)
+  await mkdir(reportsDir, { recursive: true })
+
+  // Generate full report
+  const fullReport = generateReport(reportData, { variant: 'full' })
+  const fullReportPath = path.join(reportsDir, 'triage-report-full.md')
+  await writeFile(fullReportPath, fullReport, 'utf-8')
+  console.log(`  ✓ Full report: ${fullReportPath}`)
+
+  // Generate priority report
+  const priorityReport = generateReport(reportData, {
+    variant: 'priority',
+    maxIssuesPerSection: 30,
+  })
+  const priorityReportPath = path.join(reportsDir, 'triage-report-priority.md')
+  await writeFile(priorityReportPath, priorityReport, 'utf-8')
+  console.log(`  ✓ Priority report: ${priorityReportPath}`)
+}
+
+/**
+ * Display summary for a repository
+ */
+function displayRepoSummary(
+  repoConfig: RepoConfig,
+  categorizedItems: CategorizedIssue[],
+): void {
+  const issues = categorizedItems.filter((item) => item.type === 'issue')
+  const prs = categorizedItems.filter((item) => item.type === 'pr')
+
+  console.log(`\n📊 ${repoConfig.displayName} Summary`)
+  console.log('-'.repeat(40))
+  console.log(`  Issues: ${issues.length} | PRs: ${prs.length}`)
+
+  // Count by type
+  const typeStats = new Map<string, number>()
+  for (const item of categorizedItems) {
+    const type = item.categorization.type
+    typeStats.set(type, (typeStats.get(type) || 0) + 1)
+  }
+  console.log(
+    `  Types: ${[...typeStats.entries()].map(([t, c]) => `${t}:${c}`).join(' ')}`,
+  )
+
+  // Count flags
+  let urgentCount = 0
+  let easyFixCount = 0
+  for (const item of categorizedItems) {
+    if (item.flags.isUrgent) urgentCount++
+    if (item.flags.isEasyFix) easyFixCount++
+  }
+  if (urgentCount > 0 || easyFixCount > 0) {
+    console.log(
+      `  Flags: 🚨 ${urgentCount} urgent, ✅ ${easyFixCount} easy-fix`,
+    )
+  }
+}
 
 async function main() {
-  console.log('GitHub Issues Triage Tool v1.0.0')
-  console.log('==================================\n')
+  console.log('GitHub Issues Triage Tool v2.0.0 (Multi-Repo)')
+  console.log('='.repeat(50) + '\n')
+
+  const options = parseCliArgs()
+
+  // Determine which repos to process
+  let reposToProcess: RepoConfig[]
+
+  if (options.repo) {
+    const repoConfig = getRepoConfig(options.repo)
+    if (!repoConfig) {
+      console.error(`❌ Unknown repository: ${options.repo}`)
+      console.error('')
+      printUsage()
+      process.exit(1)
+    }
+    reposToProcess = [repoConfig]
+  } else {
+    reposToProcess = REPOS
+  }
 
   try {
-    // Parse CLI arguments
-    const useCache = process.argv.includes('--use-cache')
-
     // Step 1: Verify gh CLI is available and authenticated
     console.log('Checking GitHub CLI...')
     await checkGhCli()
-    console.log('✓ GitHub CLI is installed and authenticated\n')
+    console.log('✓ GitHub CLI is installed and authenticated')
 
-    // Step 2: Create GitHub client
-    const client = new GitHubClient()
+    console.log(`\nProcessing ${reposToProcess.length} repository(s)...`)
 
-    // Step 3: Fetch all open issues and PRs
-    console.log('Fetching data from reduxjs/redux-toolkit...\n')
-    const allItems = await client.fetchAll({ useCache })
+    // Step 2: Process each repository
+    const results: Array<{
+      repoConfig: RepoConfig
+      categorized: CategorizedIssue[]
+    }> = []
 
-    // Step 4: Categorize all items
-    console.log('Categorizing issues...\n')
-    const categorizedItems = categorizeIssues(allItems)
-
-    // Step 5: Display summary statistics
-    const issues = categorizedItems.filter((item) => item.type === 'issue')
-    const prs = categorizedItems.filter((item) => item.type === 'pr')
-
-    console.log('\n📊 Summary Statistics')
-    console.log('====================')
-    console.log(`Total open issues: ${issues.length}`)
-    console.log(`Total open PRs: ${prs.length}`)
-    console.log(`Total items: ${allItems.length}\n`)
-
-    // Step 6: Display categorization statistics
-    console.log('📂 Categorization Breakdown')
-    console.log('===========================')
-
-    const categoryStats = new Map<string, number>()
-    const typeStats = new Map<string, number>()
-    let urgentCount = 0
-    let easyFixCount = 0
-    let needsTriageCount = 0
-
-    for (const item of categorizedItems) {
-      // Count by primary category
-      const category = item.categorization.primary
-      categoryStats.set(category, (categoryStats.get(category) || 0) + 1)
-
-      // Count by type
-      const type = item.categorization.type
-      typeStats.set(type, (typeStats.get(type) || 0) + 1)
-
-      // Count flags
-      if (item.flags.isUrgent) urgentCount++
-      if (item.flags.isEasyFix) easyFixCount++
-      if (item.flags.needsTriage) needsTriageCount++
+    for (const repoConfig of reposToProcess) {
+      const { categorized } = await processRepo(repoConfig, {
+        useCache: options.useCache,
+      })
+      results.push({ repoConfig, categorized })
     }
 
-    // Display category breakdown
-    console.log('\nBy Category:')
-    for (const category of CATEGORIES) {
-      const count = categoryStats.get(category.name) || 0
-      const percentage = ((count / categorizedItems.length) * 100).toFixed(1)
-      console.log(`  ${category.displayName}: ${count} (${percentage}%)`)
-    }
-
-    // Display type breakdown
-    console.log('\nBy Type:')
-    for (const [type, count] of typeStats.entries()) {
-      const percentage = ((count / categorizedItems.length) * 100).toFixed(1)
-      console.log(`  ${type}: ${count} (${percentage}%)`)
-    }
-
-    // Display flags
-    console.log('\nFlags:')
-    console.log(`  🚨 Urgent: ${urgentCount}`)
-    console.log(`  ✅ Easy Fix: ${easyFixCount}`)
-    console.log(`  🏷️  Needs Triage: ${needsTriageCount}`)
-
-    // Step 7: Run similarity detection
-    console.log('\n🔍 Running Similarity Detection')
-    console.log('================================')
-
-    const startTime = Date.now()
-    const duplicateGroups = findAllDuplicates(issues)
-    const workClusters = createWorkClusters(issues)
-    const endTime = Date.now()
-
-    console.log(`✓ Similarity detection completed in ${endTime - startTime}ms`)
-    console.log(`  Found ${duplicateGroups.length} potential duplicate groups`)
-    console.log(`  Created ${workClusters.length} work clusters`)
-
-    // Step 8: Display sample categorized issues
-    if (issues.length > 0) {
-      console.log('\n📝 Sample Categorized Issues')
-      console.log('============================\n')
-
-      const samplesToShow = Math.min(5, issues.length)
-      for (let i = 0; i < samplesToShow; i++) {
-        const issue = issues[i]
-        const cat = issue.categorization
-        const scores = issue.scores
-        const flags = issue.flags
-
-        console.log(`Issue #${issue.number}: ${issue.title}`)
-        console.log(
-          `  Category: ${cat.primary}${cat.secondary ? ` > ${cat.secondary}` : ''}`,
-        )
-        console.log(
-          `  Type: ${cat.type} | Confidence: ${(cat.confidence * 100).toFixed(0)}% | Method: ${cat.method}`,
-        )
-        console.log(
-          `  Scores: Urgency=${scores.urgency} Complexity=${scores.complexity} Engagement=${scores.engagement}`,
-        )
-
-        const activeFlags = []
-        if (flags.isUrgent) activeFlags.push('🚨 Urgent')
-        if (flags.isEasyFix) activeFlags.push('✅ Easy Fix')
-        if (flags.needsTriage) activeFlags.push('🏷️ Needs Triage')
-        if (flags.isStale) activeFlags.push('⏰ Stale')
-        if (flags.hasBreakingChange) activeFlags.push('💥 Breaking')
-        if (flags.needsRepro) activeFlags.push('🔍 Needs Repro')
-
-        if (activeFlags.length > 0) {
-          console.log(`  Flags: ${activeFlags.join(', ')}`)
-        }
-        console.log('')
-      }
-    }
-
-    // Step 9: Display sample similarity results
-    if (duplicateGroups.length > 0) {
-      console.log('\n🔄 Sample Duplicate Groups')
-      console.log('==========================\n')
-
-      const samplesToShow = Math.min(3, duplicateGroups.length)
-      for (let i = 0; i < samplesToShow; i++) {
-        const group = duplicateGroups[i]
-        console.log(
-          `Primary Issue #${group.primary.number}: ${group.primary.title}`,
-        )
-        console.log(`  Potential duplicates: ${group.duplicates.length}`)
-        for (const dup of group.duplicates.slice(0, 2)) {
-          console.log(`    - #${dup.issue.number}: ${dup.issue.title}`)
-          console.log(`      Confidence: ${(dup.confidence * 100).toFixed(0)}%`)
-        }
-        console.log('')
-      }
-    }
-
-    if (workClusters.length > 0) {
-      console.log('\n📦 Sample Work Clusters')
-      console.log('=======================\n')
-
-      const samplesToShow = Math.min(3, workClusters.length)
-      for (let i = 0; i < samplesToShow; i++) {
-        const cluster = workClusters[i]
-        console.log(
-          `Cluster ${cluster.id}: ${cluster.category}${cluster.subcategory ? `/${cluster.subcategory}` : ''}`,
-        )
-        console.log(`  Issues: ${cluster.issues.length}`)
-        console.log(`  Priority: ${cluster.priority.toFixed(1)}`)
-        console.log(
-          `  Avg Complexity: ${cluster.metrics.avgComplexity.toFixed(0)}`,
-        )
-        console.log(
-          `  Estimated Effort: ${cluster.metrics.estimatedEffort} days`,
-        )
-        console.log(`  Reasoning: ${cluster.reasoning}`)
-        console.log('')
-      }
-    }
-
-    // Step 10: Export categorization results to JSON
-    console.log('\n💾 Exporting categorization results...')
-    const outputPath = 'cache/categorization-results.json'
-
-    const exportData = {
-      metadata: {
-        generatedAt: new Date().toISOString(),
-        totalItems: categorizedItems.length,
-        totalIssues: issues.length,
-        totalPRs: prs.length,
-      },
-      statistics: {
-        byCategory: Object.fromEntries(categoryStats),
-        byType: Object.fromEntries(typeStats),
-        flags: {
-          urgent: urgentCount,
-          easyFix: easyFixCount,
-          needsTriage: needsTriageCount,
-        },
-      },
-      similarity: {
-        duplicateGroups: duplicateGroups.map((group) => ({
-          primary: {
-            number: group.primary.number,
-            title: group.primary.title,
-          },
-          duplicates: group.duplicates.map((dup) => ({
-            number: dup.issue.number,
-            title: dup.issue.title,
-            confidence: dup.confidence,
-            signals: dup.signals,
-          })),
-        })),
-        workClusters: workClusters.map((cluster) => ({
-          id: cluster.id,
-          category: cluster.category,
-          subcategory: cluster.subcategory,
-          issueNumbers: cluster.issues.map((i) => i.number),
-          metrics: cluster.metrics,
-          reasoning: cluster.reasoning,
-          priority: cluster.priority,
-        })),
-      },
-      items: categorizedItems.map((item) => ({
-        number: item.number,
-        title: item.title,
-        body: item.body,
-        state: item.state,
-        type: item.type,
-        url: item.url,
-        author: item.author,
-        labels: item.labels,
-        created_at: item.created_at.toISOString(),
-        updated_at: item.updated_at.toISOString(),
-        comment_count: item.comment_count,
-        categorization: item.categorization,
-        scores: item.scores,
-        flags: item.flags,
-      })),
-    }
-
-    await writeFile(outputPath, JSON.stringify(exportData, null, 2), 'utf-8')
-    console.log(`✓ Results exported to ${outputPath}`)
-
-    // Step 11: Generate Markdown reports
+    // Step 3: Generate reports for each repository
     console.log('\n📝 Generating reports...')
-
-    const reportData: ReportData = {
-      issues: categorizedItems,
-      duplicates: duplicateGroups,
-      clusters: workClusters,
-      metadata: {
-        generatedAt: new Date().toISOString(),
-        totalIssues: issues.length,
-        totalPRs: prs.length,
-        categorizedIssues: categorizedItems.filter(
-          (i) => i.categorization.primary !== 'uncategorized',
-        ).length,
-        uncategorizedIssues: categorizedItems.filter(
-          (i) => i.categorization.primary === 'uncategorized',
-        ).length,
-      },
+    for (const { repoConfig, categorized } of results) {
+      await generateRepoReports(repoConfig, categorized)
     }
 
-    // Generate full report
-    const fullReport = generateReport(reportData, { variant: 'full' })
-    const fullReportPath = path.join('cache', 'triage-report-full.md')
-    await writeFile(fullReportPath, fullReport, 'utf-8')
-    console.log(`✓ Full report: ${fullReportPath}`)
+    // Step 4: Display summaries
+    console.log('\n' + '='.repeat(60))
+    console.log('📊 SUMMARY')
+    console.log('='.repeat(60))
 
-    // Generate priority report
-    const priorityReport = generateReport(reportData, {
-      variant: 'priority',
-      maxIssuesPerSection: 30,
-    })
-    const priorityReportPath = path.join('cache', 'triage-report-priority.md')
-    await writeFile(priorityReportPath, priorityReport, 'utf-8')
-    console.log(`✓ Priority report: ${priorityReportPath}`)
+    for (const { repoConfig, categorized } of results) {
+      displayRepoSummary(repoConfig, categorized)
+    }
+
+    // Step 5: Print totals
+    const totalIssues = results.reduce(
+      (sum, r) => sum + r.categorized.filter((i) => i.type === 'issue').length,
+      0,
+    )
+    const totalPRs = results.reduce(
+      (sum, r) => sum + r.categorized.filter((i) => i.type === 'pr').length,
+      0,
+    )
+
+    console.log('\n' + '-'.repeat(40))
+    console.log(
+      `TOTAL: ${totalIssues} issues, ${totalPRs} PRs across ${results.length} repo(s)`,
+    )
 
     console.log('\n✓ Triage complete!')
-    console.log('\nGenerated files:')
-    console.log(`  - ${outputPath} (JSON data)`)
-    console.log(`  - ${fullReportPath} (Full markdown report)`)
-    console.log(`  - ${priorityReportPath} (Priority issues report)`)
-    console.log('\nNext steps:')
-    console.log('- Review the generated reports')
-    console.log('- Use reports to prioritize maintenance work')
-    console.log('- Close duplicate issues')
-    console.log('- Address urgent bugs and easy fixes')
+    console.log('\nGenerated files in cache/:')
+    console.log('  - json/{repo}.json (raw data)')
+    console.log('  - issues-md/{repo}/*.md (individual issue files)')
+    console.log('  - reports/{repo}/triage-report-*.md (reports)')
   } catch (error) {
     // Handle specific error types with helpful messages
     if (error instanceof GhCliError) {
