@@ -4,9 +4,10 @@
 
 import type { Issue } from '../github/types.js'
 import type { CategorizedIssue } from './types.js'
-import { categorizeIssue } from './categorizer.js'
+import { categorizeIssue, setActiveCategories } from './categorizer.js'
 import { calculateScores } from './scoring.js'
 import { detectFlags } from './flags.js'
+import { getCategoriesForRepo } from './configs/index.js'
 
 /**
  * Categorize a single issue with scores and flags
@@ -31,8 +32,8 @@ export function categorizeSingleIssue(issue: Issue): CategorizedIssue {
 }
 
 export interface CategorizeOptions {
-  /** Use detailed RTK-specific categories (default: true) */
-  useDetailedCategories?: boolean
+  /** Repository identifier (e.g., 'reduxjs/react-redux') */
+  repo?: string
 }
 
 /**
@@ -42,51 +43,15 @@ export function categorizeIssues(
   issues: Issue[],
   options: CategorizeOptions = {},
 ): CategorizedIssue[] {
-  const { useDetailedCategories = true } = options
+  const { repo } = options
 
-  return issues.map((issue) => {
-    if (useDetailedCategories) {
-      return categorizeSingleIssue(issue)
-    }
+  // Set repo-specific categories if provided
+  if (repo) {
+    const categories = getCategoriesForRepo(repo)
+    setActiveCategories(categories)
+  }
 
-    // For non-RTK repos, use simplified categorization
-    // Just detect basic types without detailed subcategories
-    const scores = calculateScores(issue)
-    const basicCategorization = categorizeIssue(issue)
-
-    // Override to use generic categories for non-RTK repos
-    const simplifiedCategorization = {
-      ...basicCategorization,
-      // Keep primary if it's a generic category, otherwise use uncategorized
-      primary: isGenericCategory(basicCategorization.primary)
-        ? basicCategorization.primary
-        : 'uncategorized',
-      secondary: undefined,
-    }
-
-    const flags = detectFlags(issue, scores, simplifiedCategorization)
-
-    return {
-      ...issue,
-      categorization: simplifiedCategorization,
-      scores,
-      flags,
-    }
-  })
-}
-
-/**
- * Check if a category is generic (not RTK-specific)
- */
-function isGenericCategory(category: string): boolean {
-  const genericCategories = [
-    'documentation',
-    'typescript',
-    'build-tooling',
-    'migration',
-    'uncategorized',
-  ]
-  return genericCategories.includes(category)
+  return issues.map((issue) => categorizeSingleIssue(issue))
 }
 
 // Re-export types for convenience
@@ -97,3 +62,4 @@ export type {
   Flags,
 } from './types.js'
 export { CATEGORIES, getCategoryByName, getAllCategoryNames } from './config.js'
+export { getCategoriesForRepo, REPO_CATEGORIES } from './configs/index.js'

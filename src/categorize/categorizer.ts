@@ -6,6 +6,23 @@ import type { Issue } from '../github/types.js'
 import type { Categorization } from './types.js'
 import { CATEGORIES, type CategoryConfig } from './config.js'
 
+// Module-level categories that can be set per-repo
+let activeCategories: CategoryConfig[] = CATEGORIES
+
+/**
+ * Set the active categories for categorization
+ */
+export function setActiveCategories(categories: CategoryConfig[]): void {
+  activeCategories = categories
+}
+
+/**
+ * Get the currently active categories
+ */
+export function getActiveCategories(): CategoryConfig[] {
+  return activeCategories
+}
+
 /**
  * Normalize text for matching (lowercase, trim)
  */
@@ -90,7 +107,7 @@ function detectPhrases(text: string): Map<string, number> {
 function checkLabels(issue: Issue): Categorization | null {
   const issueLabels = issue.labels.map(normalizeText)
 
-  for (const category of CATEGORIES) {
+  for (const category of activeCategories) {
     if (category.name === 'uncategorized') continue
 
     const hasMatchingLabel = category.labels.some((label) =>
@@ -133,7 +150,7 @@ function calculateKeywordScores(issue: Issue): Map<string, number> {
     scores.set(category, currentScore + phraseScore)
   }
 
-  for (const category of CATEGORIES) {
+  for (const category of activeCategories) {
     if (category.name === 'uncategorized') continue
 
     let score = 0
@@ -213,7 +230,7 @@ function detectPatterns(issue: Issue): Categorization | null {
     return null
   }
 
-  const categoryConfig = CATEGORIES.find((c) => c.name === topCategory)
+  const categoryConfig = activeCategories.find((c) => c.name === topCategory)
   if (!categoryConfig) return null
 
   const type = detectIssueType(issue)
@@ -361,7 +378,9 @@ export function categorizeIssue(issue: Issue): Categorization {
     }
 
     if (maxScore >= 2.0) {
-      const categoryConfig = CATEGORIES.find((c) => c.name === topCategory)
+      const categoryConfig = activeCategories.find(
+        (c) => c.name === topCategory,
+      )
       if (categoryConfig) {
         const type = detectIssueType(issue)
         const subcategory = findSubcategory(issue, categoryConfig)

@@ -23,22 +23,22 @@ export const REPOS: RepoConfig[] = [
   {
     repo: 'reduxjs/react-redux',
     displayName: 'React Redux',
-    useDetailedCategories: false,
+    useDetailedCategories: true,
   },
   {
     repo: 'reduxjs/reselect',
     displayName: 'Reselect',
-    useDetailedCategories: false,
+    useDetailedCategories: true,
   },
   {
     repo: 'reduxjs/redux',
     displayName: 'Redux',
-    useDetailedCategories: false,
+    useDetailedCategories: true,
   },
   {
     repo: 'immerjs/immer',
     displayName: 'Immer',
-    useDetailedCategories: false,
+    useDetailedCategories: true,
   },
 ]
 

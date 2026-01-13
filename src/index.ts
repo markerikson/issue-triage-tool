@@ -76,7 +76,7 @@ async function processRepo(
   items: Issue[]
   categorized: CategorizedIssue[]
 }> {
-  const { repo, displayName, useDetailedCategories } = repoConfig
+  const { repo, displayName } = repoConfig
 
   console.log(`\n${'='.repeat(60)}`)
   console.log(`📦 Processing ${displayName} (${repo})`)
@@ -86,9 +86,9 @@ async function processRepo(
   const client = new GitHubClient(repo)
   const allItems = await client.fetchAll({ useCache: options.useCache })
 
-  // Categorize (use detailed categories only for RTK)
+  // Categorize with repo-specific categories
   console.log(`  Categorizing ${allItems.length} items...`)
-  const categorizedItems = categorizeIssues(allItems, { useDetailedCategories })
+  const categorizedItems = categorizeIssues(allItems, { repo })
 
   const issues = categorizedItems.filter((item) => item.type === 'issue')
   const prs = categorizedItems.filter((item) => item.type === 'pr')
