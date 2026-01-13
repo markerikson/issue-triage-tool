@@ -1,11 +1,15 @@
 import type { CategorizedIssue } from '../categorize/types.js'
+import { generateFilename } from '../cache/markdown-cache.js'
+
+const MARKDOWN_CACHE_DIR = 'issues-md'
 
 /**
- * Format issue as markdown link
+ * Format issue as markdown link with local file reference
  */
 export function formatIssueLink(issue: CategorizedIssue): string {
   const type = issue.type === 'pr' ? 'PR' : 'Issue'
-  return `[${type} #${issue.number}](${issue.url}): ${issue.title}`
+  const localFile = `${MARKDOWN_CACHE_DIR}/${generateFilename(issue)}`
+  return `[${type} #${issue.number}](${issue.url}) ([local](${localFile})): ${issue.title}`
 }
 
 /**

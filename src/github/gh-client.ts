@@ -15,6 +15,7 @@ import type {
 } from './types.js'
 import { GhCliError, GhApiError, GhParseError } from '../utils/errors.js'
 import { transformIssue, transformDetailedIssue } from './transformers.js'
+import { writeAllIssuesAsMarkdown } from '../cache/markdown-cache.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -269,6 +270,11 @@ export class GitHubClient {
       console.log(
         `✓ Saved ${issues.length} issues and ${prs.length} PRs to cache`,
       )
+
+      // Also write individual markdown files
+      const allItems = [...issues, ...prs]
+      const { written, dir } = await writeAllIssuesAsMarkdown(allItems)
+      console.log(`✓ Wrote ${written} markdown files to ${dir}/`)
     } catch (error) {
       // Log warning but don't fail - caching is optional
       console.warn(
