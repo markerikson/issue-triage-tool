@@ -5,7 +5,7 @@ node_modules/
 dist/
 
 # Cache
-cache/
+/cache/
 
 # Environment variables
 .env
